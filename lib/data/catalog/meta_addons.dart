@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -216,7 +215,7 @@ abstract final class MetaAddons {
   static Future<Object?> _get(String url) async {
     final r = await netClient.get(Uri.parse(url), headers: {'User-Agent': _ua, 'Accept': 'application/json'}).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw StateError('HTTP ${r.statusCode}');
-    return json.decode(utf8.decode(r.bodyBytes));
+    return decodeJsonBytes(r.bodyBytes);
   }
 
   // ── titles ──
@@ -299,7 +298,15 @@ abstract final class MetaAddons {
   // ── catalogs ──
 
   /// Every catalog of your metadata addons that are on, in your order.
+  /// Your catalogs to browse: those of your metadata addons you have not turned off.
   static List<CatalogRef> get catalogs => [
+    for (final a in Addons.catalogAddons)
+      for (final c in a.catalogs)
+        if (a.catalogOn(c)) CatalogRef(a, c),
+  ];
+
+  /// Every catalog of your metadata addons, those turned off too (a link to one still opens it).
+  static List<CatalogRef> get allCatalogs => [
     for (final a in Addons.catalogAddons)
       for (final c in a.catalogs) CatalogRef(a, c),
   ];

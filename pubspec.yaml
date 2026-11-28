@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.2+5
+version: 1.0.3+6
 
 environment:
   sdk: ^3.13.1
@@ -64,6 +64,11 @@ dependencies:
   url_launcher: ^6.3.3
   html: ^0.15.5
   shared_preferences: ^2.3.3
+  # (registered by hand on an Apple TV, where Flutter's tool writes no plugin registrant: lib/core/platform/apple_tv.dart)
+  shared_preferences_foundation: ^2.5.7
+  # Samsung TVs (Tizen): the TV's own player, Samsung's plugin (lib/mpv/player/platform/player_tizen.dart).
+  # Its only native side is Tizen's; on every other platform it is Dart that is never used.
+  video_player_avplay: 0.8.23
   crypto: ^3.0.5
   pointycastle: 4.0.0
   # Edit on your phone: the QR code a TV shows
@@ -80,6 +85,8 @@ dependencies:
     path: packages/torrserver_flutter
   path_provider: ^2.1.6
   flutter_secure_storage: ^10.3.4
+  # (named for lib/core/platform/webos_secrets.dart, which stands in front of the plugin's store on an LG TV)
+  flutter_secure_storage_platform_interface: ^2.1.1
   flutter_js: ^0.8.7
   ffi: ^2.2.0
 

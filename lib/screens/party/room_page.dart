@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/layout.dart';
+import '../../core/platform/apple_tv.dart';
+import '../../core/platform/webos.dart';
 import '../../core/nav.dart' show rootNavigatorKey;
 import '../../core/theme.dart';
 import '../../data/account/account.dart';
@@ -16,6 +18,7 @@ import '../../data/party/friends.dart';
 import '../../data/party/party_live.dart';
 import '../../data/party/rooms.dart';
 import '../../data/party/voice.dart';
+import '../../data/party/voice_lg.dart';
 import '../../data/party/watch_party.dart';
 import '../../dpad/dpad_navigator.dart';
 import '../../widgets/common.dart';
@@ -210,6 +213,11 @@ class _RoomPageState extends State<RoomPage> {
   static void _tellOthers() => WidgetsBinding.instance.addPostFrameCallback((_) => RoomPage._openChanged.value++);
 
   Future<void> _joinVoice() async {
+    // (an LG TV joins through VyseTV's own listening client, lib/data/party/voice_lg.dart; a
+    // package built without it has no voice. A Samsung TV has Samsung's WebRTC, added by
+    // tool/tizen/stage.py; an Apple TV the iPhone's, compiled into the app for tvOS 17. A TV with
+    // no microphone listens: Voice.noMic)
+    if (WebOS.isTv && !LgVoice.available) return _toast(context, 'Voice calls are not available on this TV');
     try {
       await Voice.join();
     } catch (e) {
@@ -873,7 +881,7 @@ class _VoiceBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([Voice.state, Voice.micOn, Voice.deafened, Voice.pushToTalk, Voice.talking, Voice.pttKey]),
+    listenable: Listenable.merge([Voice.state, Voice.micOn, Voice.noMic, Voice.deafened, Voice.pushToTalk, Voice.talking, Voice.pttKey]),
     builder: (context, _) {
       final state = Voice.state.value;
       final phone = Layout.isPhone(context);
@@ -899,7 +907,16 @@ class _VoiceBar extends StatelessWidget {
               else if (state == VoiceState.connecting)
                 const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2, color: VyseColors.textDim))
               else ...[
-                if (ptt) ...[if (!pttBelow) const HoldToTalk()] else
+                // (no microphone here; an Apple TV can borrow an iPhone's or iPad's)
+                if (Voice.noMic.value && AppleTv.isTv)
+                  PartyChipButton(icon: Icons.mic_external_on_rounded, label: labels ? "Use an iPhone's mic" : 'Mic', onTap: () async {
+                    if (await AppleTv.pickMicrophone() && !await Voice.retryMic() && context.mounted) {
+                      _toast(context, "The microphone didn't start. You can still listen.");
+                    }
+                  })
+                else if (Voice.noMic.value)
+                  const SizedBox.shrink()
+                else if (ptt) ...[if (!pttBelow) const HoldToTalk()] else
                   _RoundToggle(
                     icon: Voice.micOn.value ? Icons.mic_rounded : Icons.mic_off_rounded,
                     tooltip: Voice.micOn.value ? 'Mute' : 'Unmute',
@@ -942,6 +959,7 @@ class _VoiceBar extends StatelessWidget {
                       ? 'The owner muted you'
                       : switch (state) {
                           VoiceState.on when Voice.deafened.value => 'Deafened',
+                          VoiceState.on when Voice.noMic.value => 'Listening: no microphone on this device',
                           VoiceState.on when Voice.pushToTalk.value =>
                             Voice.talking.value ? 'Talking' : (phone || hasSoftKeyboard ? 'Hold the talk button' : 'Hold ${keyName(Voice.pttKey.value)} to talk'),
                           VoiceState.on => Voice.micOn.value ? 'Mic on' : 'Mic off',

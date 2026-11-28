@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'platform/platform_detector.dart' show PlatformDetector;
+import 'platform/tizen_tv.dart';
 
+/// A desktop with a window of its own. (An LG or a Samsung TV runs Linux too, and has none.)
 bool get isDesktopNative =>
     !kIsWeb &&
+    !LinuxTv.isTv &&
     (defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS);

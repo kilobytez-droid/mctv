@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import '../logs/app_logger.dart';
 import 'async_singleton.dart';
 import 'device_channel.dart';
+import 'webos.dart';
+import 'tizen_tv.dart';
 
 const _androidFeatureTelevision = 'android.hardware.type.television';
 const _androidFeatureLeanback = 'android.software.leanback';
@@ -95,7 +97,11 @@ class TvDetectionService {
     if (_initialized) return;
 
     final deviceInfo = DeviceInfoPlugin();
-    if (Platform.isAndroid) {
+    if (LinuxTv.isTv) {
+      // VyseTV: the LG webOS build and the Samsung Tizen one only run on a TV
+      _detected = true;
+      _detectionReasons = [WebOS.isTv ? 'webos' : 'tizen'];
+    } else if (Platform.isAndroid) {
       final nativeDetection = await _getNativeAndroidTvDetection();
       final detection =
           nativeDetection ?? detectAndroidTvFromSystemFeatures((await deviceInfo.androidInfo).systemFeatures);
@@ -179,11 +185,13 @@ class TvDetectionService {
   ///
   /// App code goes through the [PlatformDetector] facade ([PlatformDetector.isTV]
   /// and siblings); these raw accessors exist for the facade and tests.
-  static bool isTVSync() => _debugAppleTVOverride ?? _singleton.instance?.isTV ?? false;
+  ///
+  /// VyseTV: the webOS and Tizen builds are TVs from their first line, before anything was detected.
+  static bool isTVSync() => _debugAppleTVOverride ?? (LinuxTv.isTv || (_singleton.instance?.isTV ?? false));
 
   /// Synchronous TV-hardware check: [isTVSync] without the user's force-TV
   /// override (false before initialization).
-  static bool isTVDeviceSync() => _debugAppleTVOverride ?? _singleton.instance?._detected ?? false;
+  static bool isTVDeviceSync() => _debugAppleTVOverride ?? (LinuxTv.isTv || (_singleton.instance?._detected ?? false));
 
   /// Synchronous Apple TV check (returns false if not initialized or not tvOS).
   static bool isAppleTVSync() => _debugAppleTVOverride ?? (_tvosBuild || _singleton.instance?._isAppleTV == true);
@@ -281,7 +289,8 @@ class PlatformDetector {
   /// BuildContext. Use for OS-level capability checks (window state, native
   /// keyboard, etc.); use [isDesktop] for layout decisions.
   static bool isDesktopOS() {
-    return _debugIsDesktopOSOverride ?? (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+    // (VyseTV: an LG or a Samsung TV runs Linux, and is no desktop)
+    return _debugIsDesktopOSOverride ?? (Platform.isWindows || Platform.isMacOS || (Platform.isLinux && !LinuxTv.isTv));
   }
 
   static bool? _debugIsDesktopOSOverride;
@@ -317,6 +326,8 @@ class PlatformDetector {
   }
 
   static bool supportsExternalPlayers() {
+    if (LinuxTv.isTv) return false; // VyseTV: nothing on an LG or a Samsung TV takes a link from another app
+    // (an Apple TV can: VLC and Infuse take a link by their URL schemes, lib/mpv/extras/external_player.dart)
     return Platform.isAndroid || Platform.isIOS || Platform.isMacOS || Platform.isLinux || Platform.isWindows;
   }
 
@@ -334,6 +345,10 @@ class PlatformDetector {
     // and the AVFoundation fallback in the ao list
     // (shared/apple/MpvPlayer/MpvPlayerCoreBase.swift) takes it. 2.14.0 pinned
     // CoreAudio alone, where a declined bitstream silenced playback instead.
+    //
+    // VyseTV: not on LG webOS or Samsung Tizen. Their video goes through the TV's own player,
+    // which bitstreams or decodes as the TV's sound settings say; there is nothing to switch.
+    if (LinuxTv.isTv) return false;
     return Platform.isIOS ||
         Platform.isMacOS ||
         Platform.isWindows ||

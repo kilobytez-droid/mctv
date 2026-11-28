@@ -39,8 +39,13 @@ import 'core/logs/perf.dart';
 import 'core/theme.dart';
 import 'dpad/dpad_root.dart';
 import 'dpad/input_mode_tracker.dart';
+import 'core/platform/apple_tv.dart';
 import 'core/platform/device_performance.dart';
 import 'core/platform/platform_detector.dart' show PlatformDetector, TvDetectionService;
+import 'core/platform/webos.dart';
+import 'core/platform/tizen_tv.dart';
+import 'core/platform/tv_secrets.dart';
+import 'core/platform/webos_window.dart';
 import 'screens/home/up_next.dart' show UpNext;
 import 'screens/shell/intro_screen.dart';
 import 'services/iptv/iptv_settings.dart';
@@ -51,9 +56,14 @@ void _hideSystemBars() => SystemChrome.setEnabledSystemUIMode(SystemUiMode.immer
 
 Future<void> main() async {
   VyseBinding.ensureInitialized(); // (Flutter's own, with reduce-motion in the app's hands: core/lean.dart)
+  // An LG TV older than webOS 24 has no key service for sign-ins and keys: see the class.
+  if (LinuxTv.isTv) TvSecrets.install();
+  // Apple TV: the plugins Flutter's tool does not register there, and the rest of what an
+  // Apple TV needs first (core/platform/apple_tv.dart)
+  AppleTv.install();
   // Android TV and Google TV: known before anything is drawn, so the app opens in D-pad mode
-  // there, with the ring on its first control
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+  // there, with the ring on its first control (an LG, a Samsung and an Apple TV likewise)
+  if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || LinuxTv.isTv || AppleTv.isTv)) {
     try {
       await TvDetectionService.getInstance();
     } catch (_) {}
@@ -64,7 +74,8 @@ Future<void> main() async {
       await DevicePerformance.getInstance();
     } catch (_) {}
   }
-  if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
+  // (an Apple TV says it is iOS, and has no system bars)
+  if (!kIsWeb && !AppleTv.isTv && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
     _hideSystemBars();
     SystemChrome.setSystemUIChangeCallback((barsShowing) async {
       if (barsShowing) Future.delayed(const Duration(seconds: 3), _hideSystemBars);
@@ -189,6 +200,8 @@ Future<void> main() async {
   }
 
   runApp(const VyseApp());
+  // (an LG TV: the remote's Back key is asked for again once the first page is up)
+  if (WebOS.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(WebosWindow.keepBackKey()));
   startPerfLog();
 }
 
@@ -209,9 +222,26 @@ class VyseApp extends StatelessWidget {
           theme: buildVyseTheme(),
           scrollBehavior: const VyseScrollBehavior(),
           home: home,
-          builder: (context, child) => MacFullScreenScope(child: withThemeAccent(DpadRoot(onBack: () => rootNavigatorKey.currentState?.maybePop(), child: child ?? const SizedBox.shrink()))),
+          builder: (context, child) => _TvTextSize(
+            child: MacFullScreenScope(child: withThemeAccent(DpadRoot(onBack: () => rootNavigatorKey.currentState?.maybePop(), child: child ?? const SizedBox.shrink()))),
+          ),
         ),
       );
+}
+
+/// On an LG or a Samsung TV, text at the app's own size. Samsung's engine passes the TV's font
+/// size setting in as a text scale of up to 2.5, and the TV's interface, made for its own menus,
+/// grew past the boxes it sits in (a tester's Tizen 8 set: "History" cut to "Historv", season
+/// numbers over the Play and Save buttons). An Android TV keeps its own scale, as before.
+class _TvTextSize extends StatelessWidget {
+  const _TvTextSize({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!LinuxTv.isTv) return child;
+    return MediaQuery(data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling), child: child);
+  }
 }
 
 /// Keeps [macFullScreen] in step with the Mac window.

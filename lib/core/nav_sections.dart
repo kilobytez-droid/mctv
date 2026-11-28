@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../data/app_settings.dart';
+import 'platform/apple_tv.dart';
+import 'platform/platform_detector.dart';
+import 'platform/tizen_tv.dart';
 
 /// One section of the navbar: the rail on a desktop or tablet, the bottom bar on a phone.
 class NavItem {
@@ -52,14 +55,14 @@ abstract final class NavLayout {
   /// out; a section the saved order doesn't know yet (added by an update) goes right after the
   /// one it follows by default.
   static List<NavItem> get all {
-    final byId = {for (final s in navItems) s.id: s};
+    final byId = {for (final s in navItems) if (_here(s)) s.id: s};
     final out = <NavItem>[];
     for (final id in _ids(AppSettings.navOrder.value)) {
       final s = byId[id];
       if (s != null && !out.contains(s)) out.add(s);
     }
     for (var i = 0; i < navItems.length; i++) {
-      if (out.contains(navItems[i])) continue;
+      if (out.contains(navItems[i]) || !_here(navItems[i])) continue;
       var at = 0;
       for (var j = i - 1; j >= 0; j--) {
         final k = out.indexOf(navItems[j]);
@@ -72,6 +75,15 @@ abstract final class NavLayout {
     }
     return out;
   }
+
+  /// Whether this device has the section at all. Downloads are on no TV (the user's call,
+  /// 2026-11-26): Android TV, LG, Samsung and Apple TV alike. A TV has little room, an Apple
+  /// TV's system clears an app's files when it runs short, and a TV streams anyway.
+  static bool _here(NavItem s) => !(s.id == 'downloads' && !downloadsHere);
+
+  /// Whether anything is downloaded on this device: the section, and the player's Download.
+  /// Not on a TV, whatever the layout setting says (the device, not the look).
+  static bool get downloadsHere => !(PlatformDetector.isTVDevice() || AppleTv.isTv || LinuxTv.isTv);
 
   /// What the navbar shows, in order. Never empty: if the saved value hides everything this
   /// version has, the first section shows anyway.

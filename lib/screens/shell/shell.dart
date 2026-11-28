@@ -29,7 +29,9 @@ import '../../dpad/dpad_root.dart' show DpadBackScope;
 import '../../dpad/dpad_traversal.dart';
 import '../../dpad/input_mode_tracker.dart';
 import '../../dpad/key_event_utils.dart';
+import '../../core/platform/apple_tv.dart';
 import '../../core/platform/platform_detector.dart' show PlatformDetector;
+import '../../core/platform/tizen_tv.dart' show LinuxTv;
 import '../../widgets/dialogs/update_dialog.dart';
 import '../../widgets/common.dart';
 import '../../widgets/dialogs/p2p_consent.dart';
@@ -290,6 +292,7 @@ class _AppShellState extends State<AppShell> {
     FloatingLayer.onLeave = () => Dpad.enter(_navRegion);
     Updater.instance.addListener(_updateChanged);
     unawaited(Updater.instance.initialize());
+    if (AppleTv.isTv) FocusManager.instance.addListener(_menuToSystem);
     // a tapped notification: the conversation, or the room, in the Party tab (also when the
     // navbar hides Party: it opens anyway, with nothing lit in the bar)
     PartyAlerts.onOpen = (target) {
@@ -367,6 +370,10 @@ class _AppShellState extends State<AppShell> {
     NavLayout.changes.removeListener(_layoutChanged);
     hideBottomBar.removeListener(_barAsked);
     Updater.instance.removeListener(_updateChanged);
+    if (AppleTv.isTv) {
+      FocusManager.instance.removeListener(_menuToSystem);
+      AppleTv.setMenuToSystem(false);
+    }
     _dms?.cancel();
     _replies?.cancel();
     _p2pAsks?.cancel();
@@ -384,6 +391,21 @@ class _AppShellState extends State<AppShell> {
   /// One navigator per tab, so details pages open beside the rail instead of over it.
   final _navigators = <String, GlobalKey<NavigatorState>>{};
   GlobalKey<NavigatorState> _nav(String id) => _navigators.putIfAbsent(id, GlobalKey<NavigatorState>.new);
+
+  /// Apple TV: at the top (the first section, its navbar entry focused, nothing open over it)
+  /// the remote's Menu goes to the system and the Apple TV's home screen comes up, as in any
+  /// Apple TV app; anywhere else it is the app's Back ([_onSystemBack]). Asked again whenever
+  /// focus moves, which it does whenever any of those changes.
+  void _menuToSystem() {
+    if (!mounted) return;
+    final top =
+        _current == NavLayout.visible.first.id &&
+        _navRegion.hasFocus &&
+        !FloatingLayer.region.hasFocus &&
+        !(_nav(_current).currentState?.canPop() ?? false) &&
+        !(rootNavigatorKey.currentState?.canPop() ?? false);
+    AppleTv.setMenuToSystem(top);
+  }
 
   void _go(String id) {
     setState(() {
@@ -488,7 +510,43 @@ class _AppShellState extends State<AppShell> {
             }));
       }
     } else if (!isDesktopNative) {
-      SystemNavigator.pop();
+      // An LG or a Samsung TV asks first: there Back is the remote's busiest key, and one press
+      // too many closed the app (an LG tester, 2026-11-27: "Add a confirmation prompt when
+      // exiting the app via the back button").
+      if (LinuxTv.isTv) {
+        unawaited(_askToLeave());
+      } else {
+        SystemNavigator.pop();
+      }
+    }
+  }
+
+  bool _asking = false;
+
+  /// "Leave VyseTV?", with Stay where Enter lands. Back closes it, staying.
+  Future<void> _askToLeave() async {
+    if (_asking) return;
+    _asking = true;
+    try {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: VyseColors.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Leave VyseTV?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          actions: [
+            TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: VyseColors.accent, foregroundColor: Colors.black),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Leave', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      );
+      if (leave == true) await SystemNavigator.pop();
+    } finally {
+      _asking = false;
     }
   }
 
@@ -562,14 +620,21 @@ class _AppShellState extends State<AppShell> {
                 opacity: _railOpen ? 1 : 0,
                 duration: const Duration(milliseconds: 300),
                 curve: Curves.easeOut,
-                child: const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [Color(0xF205070D), Color(0xB305070D), Color(0x0005070D)],
-                      stops: [0, .22, .5],
+                // (dark all the way across the open rail, then fading: it faded from the start,
+                // and a bright poster behind the labels drowned the ring on them, a Samsung
+                // tester, 2026-11-27)
+                child: LayoutBuilder(builder: (context, c) {
+                  final w = c.maxWidth <= 0 ? 1.0 : c.maxWidth;
+                  final rail = (Layout.railExpanded / w).clamp(.1, .6).toDouble();
+                  return DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: const [Color(0xF205070D), Color(0xE605070D), Color(0x0005070D)],
+                        stops: [0, rail, (rail + .25).clamp(rail, 1.0).toDouble()],
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                }),
               ),
             ),
           ),

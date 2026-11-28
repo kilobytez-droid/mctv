@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/platform/tizen_tv.dart';
 import '../anime/anilist.dart';
 import '../app_settings.dart';
 import 'badges.dart';
@@ -145,6 +146,7 @@ class Addon {
     this.plugins = false,
     this.browse,
     this.comicsOff = const [],
+    this.catalogsOff = const [],
   });
 
   /// Where its manifest is: `https://…/manifest.json` (a plugin repository: its `repo.json`).
@@ -196,6 +198,17 @@ class Addon {
   /// section (data/manga/plugin_comics.dart), never on Home.
   final List<String> comicsOff;
 
+  /// Its catalogs you turned off (Settings > Addons, "Rows on Home"), by [catalogKey]: they leave
+  /// Home and Discover, and the next ones take their place. A plugin repository's are picked by
+  /// plugin instead ([browse]).
+  final List<String> catalogsOff;
+
+  /// How [catalogsOff] names a catalog.
+  static String catalogKey(AddonCatalog c) => '${c.type}/${c.id}';
+
+  /// [c] is on: on Home and Discover.
+  bool catalogOn(AddonCatalog c) => !catalogsOff.contains(catalogKey(c));
+
   /// It offers something to browse, or the details of titles.
   bool get metadata => catalogs.isNotEmpty || meta;
 
@@ -235,7 +248,7 @@ class Addon {
   /// Every built-in addon, in the order a fresh install lists them (after your own).
   static const builtIns = [tmdb, knaben];
 
-  Addon copyWith({bool? enabled}) => Addon(
+  Addon copyWith({bool? enabled, List<String>? catalogsOff}) => Addon(
     manifestUrl: manifestUrl,
     id: id,
     name: name,
@@ -259,6 +272,7 @@ class Addon {
     needsSetup: needsSetup,
     plugins: plugins,
     browse: browse,
+    catalogsOff: catalogsOff ?? this.catalogsOff,
     comicsOff: comicsOff,
   );
 
@@ -354,6 +368,7 @@ class Addon {
     if (plugins) 'pl': true,
     'pb': ?browse,
     if (comicsOff.isNotEmpty) 'co': comicsOff,
+    if (catalogsOff.isNotEmpty) 'cf': catalogsOff,
   };
 
   static Addon? fromJson(Map<String, dynamic> j) {
@@ -383,6 +398,7 @@ class Addon {
         plugins: j['pl'] == true,
         browse: j['pb'] is List ? [for (final x in j['pb'] as List) '$x'] : null,
         comicsOff: l('co'),
+        catalogsOff: l('cf'),
       );
     } catch (_) {
       return null;
@@ -619,6 +635,17 @@ class AddonStream {
   /// It plays in VyseTV's player (a link or a torrent), rather than opening elsewhere.
   bool get playable => external == null;
 
+  /// Not a stream but a message the addon lists as one, whose link goes nowhere
+  /// (`stremio:///`): AIOStreams' "[❌] …" when a debrid service or an addon it asked failed.
+  /// It was shown as "Opens in your browser", and on a Samsung TV the browser opened and closed
+  /// again (a tester, 2026-11-27). It is shown as what it is, the addon's words.
+  bool get notice {
+    final e = external;
+    if (e == null || !e.startsWith('stremio:')) return false;
+    final u = Uri.tryParse(e);
+    return u == null || (u.host.isEmpty && u.pathSegments.every((p) => p.isEmpty) && !u.hasQuery);
+  }
+
   // the description and the file name (which often says more), with dots as spaces
   late final String _raw = '$text\n${filename ?? ''}';
   late final String _t = _raw.replaceAll(RegExp(r'[._]'), ' ');
@@ -739,7 +766,7 @@ class AddonStream {
 
   /// The languages it's in: its flags (🇯🇵 → Japanese), the badge template's language badges, and
   /// "Multi" when it says so.
-  late final List<String> languages = <String>{
+  List<String> get languages => <String>{
     for (final m in _flags.allMatches(text)) ?_flagLanguage(m[0]!),
     for (final b in Badges.languages(badges)) b.name,
     if (_has(r'\bmulti\b|dual ?audio')) 'Multi',
@@ -751,7 +778,9 @@ class AddonStream {
   late final String _badgeText = '$_raw ${[for (final m in _flags.allMatches(text)) ?_flagLanguage(m[0]!)].join(' ')}';
 
   /// The badges this stream earns from the badge template (4K, Remux, Dolby Vision, Atmos, EN…).
-  late final List<SourceBadge> badges = Badges.of(_badgeText);
+  /// Asked each time (Badges keeps the answers): a stream listed before the template had loaded
+  /// gets its badges once it has.
+  List<SourceBadge> get badges => Badges.of(_badgeText);
 
   late final int? seeders = RegExp(r'👤\s*(\d+)').firstMatch(text)?.let((m) => int.tryParse(m[1]!));
 
@@ -921,7 +950,7 @@ class Addons {
           }(),
     ]);
     if (fresh.isEmpty) return;
-    _save([for (final a in list.value) fresh[a.manifestUrl]?.copyWith(enabled: a.enabled) ?? a]);
+    _save([for (final a in list.value) fresh[a.manifestUrl]?.copyWith(enabled: a.enabled, catalogsOff: a.catalogsOff) ?? a]);
   }
 
   static void _load() {
@@ -949,7 +978,7 @@ class Addons {
       final l = [...list.value];
       final i = l.indexWhere((x) => x.manifestUrl == old.manifestUrl);
       if (i < 0) return;
-      l[i] = fresh.copyWith(enabled: l[i].enabled);
+      l[i] = fresh.copyWith(enabled: l[i].enabled, catalogsOff: l[i].catalogsOff);
       _save(l);
     } catch (_) {}
   }
@@ -1078,6 +1107,15 @@ class Addons {
     return a;
   }
 
+  /// Stremio addon [a]'s catalogs in [off] are turned off (Settings > Addons, "Rows on Home").
+  static void setCatalogsOff(Addon a, List<String> off) {
+    final l = [...list.value];
+    final i = l.indexWhere((x) => x.manifestUrl == a.manifestUrl);
+    if (i < 0) return;
+    l[i] = l[i].copyWith(catalogsOff: off);
+    _save(l);
+  }
+
   /// Plugin repository [a]'s catalogs: those of the plugins in [on] (Settings > Addons), and of
   /// its comic plugins all but [comicsOff] (null: as they are).
   static Future<void> setBrowse(Addon a, List<String> on, {List<String>? comicsOff}) async {
@@ -1151,7 +1189,7 @@ class Addons {
         .get(Uri.parse('${a.base}/stream/${t.type}/$id.json'), headers: {'User-Agent': _ua, 'Accept': 'application/json'})
         .timeout(const Duration(seconds: 30));
     if (r.statusCode != 200) throw StateError('HTTP ${r.statusCode}');
-    final j = json.decode(utf8.decode(r.bodyBytes));
+    final j = await decodeJsonBytes(r.bodyBytes);
     final list = (j is Map ? (j['streams'] as List?) ?? const [] : const []).whereType<Map<String, dynamic>>().toList();
     return (
       streams: [for (final s in list) ?AddonStream.parse(a, s)],
@@ -1219,8 +1257,9 @@ class Addons {
     return q == null ? null : (query: q, plugin: null);
   }
 
-  /// (the Linux build's mpv has no DASH: a manifest it can't open isn't offered)
-  static bool _playsHere(PluginHit h) => !(h.stream.type == 'dash' && Platform.isLinux);
+  /// (the Linux build's mpv has no DASH: a manifest it can't open isn't offered. An LG TV says
+  /// it is Linux, and its own player reads DASH.)
+  static bool _playsHere(PluginHit h) => !(h.stream.type == 'dash' && Platform.isLinux && !LinuxTv.isTv);
 
   /// What plugins are asked for [t] (the plugin contract's query: plugins/README.md). Null when
   /// it can't be asked: no title known, or a show's episode without its numbers.

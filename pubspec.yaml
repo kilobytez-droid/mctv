@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.3+6
+version: 1.0.4+7
 
 environment:
   sdk: ^3.13.1
@@ -83,6 +83,9 @@ dependencies:
   # our own torrent engine (TorrServer), kept in the repo rather than fetched from pub
   torrserver_flutter:
     path: packages/torrserver_flutter
+  # our own Usenet engine, shipped with the app on every platform (packages/vyse_usenet)
+  vyse_usenet:
+    path: packages/vyse_usenet
   path_provider: ^2.1.6
   flutter_secure_storage: ^10.3.4
   # (named for lib/core/platform/webos_secrets.dart, which stands in front of the plugin's store on an LG TV)

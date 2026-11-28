@@ -10,6 +10,11 @@ import '../app_settings.dart';
 import 'badges.dart';
 import 'film_sources/common.dart' show getTmdbMetadata, fetchText, HttpError;
 import 'knaben.dart';
+import '../usenet/usenet_engine.dart' show UsenetEngine;
+import '../usenet/usenet_play.dart' show UsenetFallback;
+import '../usenet/usenet_release.dart' show UsenetReleases;
+import '../usenet/usenet_search.dart' show UsenetSearch;
+import '../usenet/usenet_sources.dart' show UsenetSourcesStore;
 import 'plugins/js_plugins.dart';
 import 'plugins/plugin_catalogs.dart';
 import '../net.dart';
@@ -245,8 +250,20 @@ class Addon {
     metaTypes: ['movie', 'series'],
   );
 
+  /// VyseTV's own Usenet source: your Newznab indexers searched from this device, and what they
+  /// find played straight from your Usenet providers through the Usenet engine
+  /// (lib/data/usenet). Set up in Settings > Usenet; off until you turn it on there.
+  static const usenet = Addon(
+    manifestUrl: 'builtin:usenet',
+    id: 'vyse.usenet',
+    name: 'Usenet',
+    description: 'Built in. Searches your own Newznab indexers and plays what they find from your own Usenet providers, straight from this device. Set it up in Settings > Usenet.',
+    streams: true,
+    streamTypes: ['movie', 'series'],
+  );
+
   /// Every built-in addon, in the order a fresh install lists them (after your own).
-  static const builtIns = [tmdb, knaben];
+  static const builtIns = [tmdb, knaben, usenet];
 
   Addon copyWith({bool? enabled, List<String>? catalogsOff}) => Addon(
     manifestUrl: manifestUrl,
@@ -548,8 +565,29 @@ class AddonStream {
     this.subtitles = const [],
     this.hls,
     this.plugin,
+    this.nzbUrl,
+    this.usenetServers = const [],
+    this.fileMustInclude,
+    this.usenetRelease,
   });
   final Addon addon;
+
+  /// A release on Usenet: its NZB, which the Usenet engine opens (lib/data/usenet). From an
+  /// addon (Stremio's `nzbUrl`) or from your own indexers (the built-in Usenet source).
+  final String? nzbUrl;
+  bool get usenet => nzbUrl != null;
+
+  /// The Usenet servers an addon names for its NZB (Stremio's `servers`, `nntps://user:pass@host`
+  /// addresses); empty: your own providers (Settings > Usenet).
+  final List<String> usenetServers;
+
+  /// Which file of the release to play, by a pattern the addon gives (Stremio's
+  /// `fileMustInclude`); [fileIdx] names it by its place instead.
+  final String? fileMustInclude;
+
+  /// What your indexers said of a release the built-in Usenet source found: the indexer, the
+  /// release's name, size, age, and how it went before (lib/data/usenet/usenet_release.dart).
+  final Object? usenetRelease;
 
   /// An HLS playlist, said by its source (a plugin's link need not end in .m3u8); null: by its link.
   final bool? hls;
@@ -564,7 +602,14 @@ class AddonStream {
 
   /// Which stream this is in a watch party: a plugin's link by its plugin and place (each device
   /// finds its own link), a torrent by its file, anything else by its link.
-  String get partyKey => plugin?.key ?? (torrent ? '$infoHash:$fileIdx' : url);
+  String get partyKey => plugin?.key ?? (torrent ? '$infoHash:$fileIdx' : (usenet ? '$nzbUrl#${fileIdx ?? ''}' : url));
+
+  /// The same video as [o]: a torrent's file, a Usenet release's file, or the same link.
+  bool sameAs(AddonStream o) => torrent
+      ? o.torrent && infoHash == o.infoHash && fileIdx == o.fileIdx
+      : usenet
+      ? o.usenet && nzbUrl == o.nzbUrl && fileIdx == o.fileIdx && fileMustInclude == o.fileMustInclude
+      : !o.torrent && !o.usenet && url == o.url;
 
   /// Not a video VyseTV plays but a link that opens elsewhere: a web page (`externalUrl`), a
   /// YouTube video (`ytId`, opened on YouTube), or a Stremio link (`stremio:///detail/…`, opened
@@ -589,13 +634,17 @@ class AddonStream {
     final url = '${j['url'] ?? ''}';
     final hash = '${j['infoHash'] ?? ''}';
     final isTorrent = !url.startsWith('http') && RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(hash);
+    // a release on Usenet: its NZB, played through the Usenet engine where it runs
+    final nzb = '${j['nzbUrl'] ?? ''}'.trim();
+    final isNzb = !url.startsWith('http') && !isTorrent && (nzb.startsWith('https://') || nzb.startsWith('http://')) && UsenetEngine.supported;
     final yt = '${j['ytId'] ?? ''}'.trim(), page = '${j['externalUrl'] ?? ''}'.trim();
-    final external = url.startsWith('http') || isTorrent
+    final external = url.startsWith('http') || isTorrent || isNzb
         ? null
         : (yt.isNotEmpty ? 'https://www.youtube.com/watch?v=${Uri.encodeComponent(yt)}' : (page.startsWith('http') || page.startsWith('stremio:') ? page : null));
-    // links play directly; torrents through our engine where it runs; a page or YouTube video
-    // opens where it lives; anything else (archives, Usenet) needs Stremio's own server
-    if (!url.startsWith('http') && !(isTorrent && Torrents.supported) && external == null) return null;
+    // links play directly; torrents and Usenet releases through our engines where they run; a
+    // page or YouTube video opens where it lives; anything else (archives) needs Stremio's own
+    // server
+    if (!url.startsWith('http') && !(isTorrent && Torrents.supported) && !isNzb && external == null) return null;
     final hints = j['behaviorHints'] is Map ? j['behaviorHints'] as Map : const {};
     final proxy = hints['proxyHeaders'] is Map ? hints['proxyHeaders'] as Map : const {};
     final request = proxy['request'] is Map ? proxy['request'] as Map : const {};
@@ -611,7 +660,14 @@ class AddonStream {
       headers: {for (final e in request.entries) '${e.key}': '${e.value}'},
       sizeBytes: (hints['videoSize'] as num?)?.toInt(),
       infoHash: isTorrent ? hash.toLowerCase() : null,
-      fileIdx: isTorrent ? (j['fileIdx'] as num?)?.toInt() : null,
+      fileIdx: isTorrent || isNzb ? (j['fileIdx'] as num?)?.toInt() : null,
+      nzbUrl: isNzb ? nzb : null,
+      usenetServers: [
+        if (isNzb)
+          for (final s in (j['servers'] is List ? j['servers'] as List : const []))
+            if ('$s'.startsWith('nntp://') || '$s'.startsWith('nntps://')) '$s',
+      ],
+      fileMustInclude: isNzb && '${j['fileMustInclude'] ?? ''}'.trim().isNotEmpty ? '${j['fileMustInclude']}'.trim() : null,
       trackers: [
         if (isTorrent)
           for (final s in (j['sources'] as List?) ?? const [])
@@ -907,6 +963,16 @@ class AutoplayOrder {
   }
 }
 
+/// A source whose search failed outright, found nothing, and can say why: one line each (the
+/// built-in Usenet source, an indexer per line). Never carries a key or a server's raw words.
+class SourceSearchFailed implements Exception {
+  const SourceSearchFailed(this.notes);
+  final List<String> notes;
+
+  @override
+  String toString() => notes.join('\n');
+}
+
 /// A stream picked on the sources screen, and what it was picked for (to find the next
 /// episode's on the same addon).
 class AddonPick {
@@ -991,14 +1057,15 @@ class Addons {
 
   /// [saved] with the built-in addons in it: each stays where you put it and on or off as you
   /// left it (only that is taken from the saved copy; its name and description are the app's),
-  /// and one the list doesn't have yet goes at the end, turned on.
+  /// and one the list doesn't have yet goes at the end, turned on: Usenet turned off, as it has
+  /// nothing to search until your indexers and providers are in (Settings > Usenet turns it on).
   static List<Addon> withBuiltIns(List<Addon> saved) {
     Addon? builtIn(Addon a) => Addon.builtIns.where((b) => b.manifestUrl == a.manifestUrl).firstOrNull;
     return [
       for (final a in saved)
         if (!a.builtIn) a else if (builtIn(a) != null) builtIn(a)!.copyWith(enabled: a.enabled),
       for (final b in Addon.builtIns)
-        if (!saved.any((a) => a.manifestUrl == b.manifestUrl)) b,
+        if (!saved.any((a) => a.manifestUrl == b.manifestUrl)) b.manifestUrl == Addon.usenet.manifestUrl ? b.copyWith(enabled: false) : b,
     ];
   }
 
@@ -1007,7 +1074,19 @@ class Addons {
     AppSettings.addons.set(json.encode([for (final a in l) a.toJson()]));
   }
 
-  static List<Addon> get streamAddons => [for (final a in list.value) if (a.enabled && a.streams) a];
+  /// The addons asked for sources: every one turned on, the built-in Usenet source only once it
+  /// can search (a provider and an indexer turned on in Settings > Usenet, on a device the
+  /// Usenet engine runs on).
+  static List<Addon> get streamAddons => [
+    for (final a in list.value)
+      if (a.enabled && a.streams && (a.manifestUrl != Addon.usenet.manifestUrl || usenetReady)) a,
+  ];
+
+  /// The built-in Usenet source can search and play here.
+  static bool get usenetReady => UsenetEngine.supported && UsenetSourcesStore.current.value.usable;
+
+  /// Whether the built-in Usenet source is turned on (Settings > Usenet, or its row in Addons).
+  static bool get usenetOn => list.value.where((a) => a.manifestUrl == Addon.usenet.manifestUrl).firstOrNull?.enabled ?? false;
   static List<Addon> get subtitleAddons => [for (final a in list.value) if (a.enabled && a.subtitles) a];
 
   /// Whether TMDB, the built-in metadata addon, is on (it is, until you turn it off).
@@ -1182,6 +1261,7 @@ class Addons {
   /// asks many sites, some slow); other addons answer all at once.
   static Future<({List<AddonStream> streams, int torrents})?> streams(Addon a, AddonTarget t, {void Function(List<AddonStream> soFar)? onSome}) async {
     if (a.plugins) return _pluginStreams(a, t, onSome);
+    if (a.manifestUrl == Addon.usenet.manifestUrl) return _usenetStreams(a, t, onSome);
     if (a.builtIn) return _builtInStreams(a, t);
     final id = t.idFor(a.streamPrefixes);
     if (id == null || !t.typeOk(a.streamTypes)) return null;
@@ -1210,6 +1290,19 @@ class Addons {
     final hits = await Knaben.search(title: title, series: series, year: t.year, season: season, episode: episode);
     if (!Torrents.supported) return (streams: const <AddonStream>[], torrents: hits.length);
     return (streams: [for (final h in hits) knabenStream(a, h)], torrents: 0);
+  }
+
+  /// The built-in Usenet source's results for [t]: your indexers searched from this device,
+  /// ranked and filtered by Settings > Usenet, each played from your providers. [onSome] gets
+  /// the list as it fills (once every indexer answered, or what came after 5 s; each indexer
+  /// as it answers with "Show results as each indexer answers"). Null when the title can't be
+  /// searched; when nothing was found because indexers failed, [SourceSearchFailed] says which.
+  static Future<({List<AddonStream> streams, int torrents})?> _usenetStreams(Addon a, AddonTarget t, void Function(List<AddonStream>)? onSome) async {
+    if (!usenetReady) return null;
+    final got = await UsenetSearch.instance.search(a, t, onSome: onSome);
+    if (got == null) return null;
+    if (got.streams.isEmpty && got.failures.isNotEmpty) throw SourceSearchFailed(got.failures);
+    return (streams: got.streams, torrents: 0);
   }
 
   /// What a plugin repository's plugins found for [t]. They look titles up by name (and TMDB and
@@ -1407,7 +1500,8 @@ class Addons {
     });
     await done.future;
     timer.cancel();
-    final all = [for (final l in got) ...l];
+    // (never a Usenet release known to be gone from your providers)
+    final all = [for (final l in got) ...l.where((s) => !s.usenet || !UsenetReleases.isUnplayable(s))];
     return AutoplayOrder.arrange(where == null ? all : all.where(where));
   }
 
@@ -1454,11 +1548,18 @@ class Addons {
   static Future<AddonPick?> follow(AddonPick p, int? season, int? episode) async {
     final t = p.target.withEpisode(season, episode);
     try {
-      final l = (await streams(p.stream.addon, t))?.streams.where((s) => s.playable).toList();
-      if (l == null || l.isEmpty) return null;
+      final all = (await streams(p.stream.addon, t))?.streams.where((s) => s.playable).toList();
+      if (all == null || all.isEmpty) return null;
       final was = p.stream;
+      // (a Usenet release known to be gone from your providers isn't followed into)
+      final ok = was.usenet ? all.where((s) => !UsenetReleases.isUnplayable(s)).toList() : all;
+      final l = ok.isEmpty ? all : ok;
       final same = was.bingeGroup == null ? null : l.where((s) => s.bingeGroup == was.bingeGroup).firstOrNull;
-      return AddonPick(same ?? l.where((s) => s.quality == was.quality && s.cached == was.cached).firstOrNull ?? l.first, t);
+      final next = same ?? l.where((s) => s.quality == was.quality && s.cached == was.cached).firstOrNull ?? l.first;
+      // a Usenet release: the next episode's own results are where the player carries on, should
+      // it not play
+      if (next.usenet) UsenetFallback.hand(all, next);
+      return AddonPick(next, t);
     } catch (_) {
       return null;
     }

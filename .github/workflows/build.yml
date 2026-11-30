@@ -29,7 +29,7 @@ on:
         description: What to build
         type: choice
         default: linux
-        options: [all, linux, linux-x64, linux-arm64, macos, ios, android, windows, webos, tvos, tvos-torrent, tizen]
+        options: [all, linux, linux-x64, linux-arm64, macos, ios, android, windows, webos, tvos, tvos-torrent, tvos-start, tizen]
   push:
     branches: [main]
 
@@ -50,6 +50,7 @@ jobs:
       webos: ${{ steps.pick.outputs.webos }}
       tvos: ${{ steps.pick.outputs.tvos }}
       tvos_torrent: ${{ steps.pick.outputs.tvos_torrent }}
+      tvos_start: ${{ steps.pick.outputs.tvos_start }}
       tizen: ${{ steps.pick.outputs.tizen }}
     steps:
       - id: pick
@@ -61,7 +62,7 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ]; then
             pick="$PLATFORM"
           else
-            pick=$(printf '%s' "$MESSAGE" | grep -oE '\[(all|linux|linux-x64|linux-arm64|macos|ios|android|windows|webos|tvos|tvos-torrent|tizen)\]' | tr -d '[]' | tr '\n' ' ' || true)
+            pick=$(printf '%s' "$MESSAGE" | grep -oE '\[(all|linux|linux-x64|linux-arm64|macos|ios|android|windows|webos|tvos|tvos-torrent|tvos-start|tizen)\]' | tr -d '[]' | tr '\n' ' ' || true)
           fi
           echo "Building: ${pick:-nothing}"
           has() { case " $pick " in *" all "*|*" $1 "*) return 0 ;; esac; return 1; }
@@ -81,6 +82,8 @@ jobs:
           # (the Apple TV build: likewise by its own name only)
           case " $pick " in *" tvos "*) echo "tvos=true" >> "$GITHUB_OUTPUT" ;; *) echo "tvos=false" >> "$GITHUB_OUTPUT" ;; esac
           case " $pick " in *" tvos-torrent "*) echo "tvos_torrent=true" >> "$GITHUB_OUTPUT" ;; *) echo "tvos_torrent=false" >> "$GITHUB_OUTPUT" ;; esac
+          # (the Apple TV start test: with the Apple TV build, or alone)
+          case " $pick " in *" tvos "*|*" tvos-start "*) echo "tvos_start=true" >> "$GITHUB_OUTPUT" ;; *) echo "tvos_start=false" >> "$GITHUB_OUTPUT" ;; esac
           # (the Samsung TV build: likewise by its own name only)
           case " $pick " in *" tizen "*) echo "tizen=true" >> "$GITHUB_OUTPUT" ;; *) echo "tizen=false" >> "$GITHUB_OUTPUT" ;; esac
 
@@ -341,26 +344,15 @@ jobs:
           channel: stable
           cache: true
       - run: flutter config --enable-swift-package-manager
-      # The pod links TorrServerKit.xcframework from packages/torrserver_flutter/ios.
-      # Its own install script unpacks it too, but CocoaPods does not promise to run
-      # that for a plugin, so it is unpacked here first. Without the framework the
-      # app still builds, with torrents hidden.
-      - name: Prepare the torrent engine
-        run: |
-          Z=packages/torrserver_flutter/binaries/TorrServerKit.xcframework.zip
-          if [ -f "$Z" ]; then
-            rm -rf packages/torrserver_flutter/ios/TorrServerKit.xcframework
-            unzip -q "$Z" -d packages/torrserver_flutter/ios/
-            ls packages/torrserver_flutter/ios/TorrServerKit.xcframework
-          else
-            echo "::warning::No TorrServerKit.xcframework.zip in the package: this build has no torrent engine."
-          fi
-      # The Usenet engine: linked into the app from packages/vyse_usenet/ios (its pod)
-      - name: Prepare the Usenet engine
+      # The engines: the Usenet engine and the torrent engine in ONE Go library (one Go runtime in
+      # the app; packages/vyse_usenet/apple), linked into the app by the Usenet plugin's pod, which
+      # the torrent plugin's pod depends on
+      - name: Prepare the engines
         run: |
           rm -rf packages/vyse_usenet/ios/VyseUsenet-ios.xcframework
           unzip -q packages/vyse_usenet/binaries/vyse-usenet-ios-arm64.xcframework.zip -d packages/vyse_usenet/ios/
           plutil -p packages/vyse_usenet/ios/VyseUsenet-ios.xcframework/Info.plist | grep -E 'LibraryIdentifier|SupportedPlatform'
+          nm -gU packages/vyse_usenet/ios/VyseUsenet-ios.xcframework/ios-arm64/libvyse_usenet.a 2>/dev/null | grep -E ' T _(TorrServer|VyseUsenet)Start$' | sort -u
       # The real server settings (the account server, the update addresses) are not in the
       # repository: they come from the SERVER_CONFIG secret (lib/data/server_config.dart in
       # base64). A build without them would have no accounts and could never be updated, so it
@@ -382,15 +374,9 @@ jobs:
           flutter build ios --config-only --release --no-codesign
           xcodebuild -resolvePackageDependencies -workspace ios/Runner.xcworkspace -scheme Runner
       - run: flutter build ios --release --no-codesign
-      # The engine is tens of megabytes of code; a small plugin binary means it was left out.
-      - name: Check the torrent engine
-        run: |
-          F=build/ios/iphoneos/Runner.app/Frameworks/torrserver_flutter.framework/torrserver_flutter
-          if [ -f "$F" ] && [ "$(stat -f%z "$F")" -gt 20000000 ]; then
-            echo "Torrent engine linked in."
-          else
-            echo "::warning::The torrent engine is not linked into the app: torrents will be hidden on iOS."
-          fi
+      # One Go runtime in the whole app, holding both engines (two crashed 1.0.4 at launch)
+      - name: Check the engines
+        run: bash packages/vyse_usenet/tool/one_go_runtime.sh build/ios/iphoneos/Runner.app
       - name: Package an unsigned .ipa
         run: |
           mkdir -p Payload
@@ -624,17 +610,14 @@ jobs:
           python3 tool/tvos/vendor_plugins.py --check
           python3 tool/tvos/make_project.py
           git diff --exit-code -- tvos/ || { echo "::error::tvos/ is not what tool/tvos/make_project.py makes: run it and commit the result."; exit 1; }
-      # The torrent engine, TorrServer built for tvOS (the tvos-torrent job made the .zip).
-      - name: Unpack the torrent engine
+      # The engines: the Usenet engine and the torrent engine in ONE Go library linked into the app
+      # (one Go runtime: two in the app's program crashed 1.0.4 at launch; packages/vyse_usenet/apple)
+      - name: Unpack the engines
         run: |
           rm -rf tvos/Frameworks && mkdir -p tvos/Frameworks
-          unzip -q packages/torrserver_flutter/binaries/TorrServerKit-tvos.xcframework.zip -d tvos/Frameworks
-          plutil -p tvos/Frameworks/TorrServerKit.xcframework/Info.plist | grep -E 'LibraryIdentifier|SupportedPlatform'
-      # The Usenet engine, linked into the app (packages/vyse_usenet)
-      - name: Unpack the Usenet engine
-        run: |
           unzip -q packages/vyse_usenet/binaries/vyse-usenet-tvos-arm64.xcframework.zip -d tvos/Frameworks
           plutil -p tvos/Frameworks/VyseUsenet-tvos.xcframework/Info.plist | grep -E 'LibraryIdentifier|SupportedPlatform'
+          nm -gU tvos/Frameworks/VyseUsenet-tvos.xcframework/tvos-arm64/libvyse_usenet.a 2>/dev/null | grep -E ' T _(TorrServer|VyseUsenet)Start$' | sort -u
       # A party's voice call: the WebRTC build flutter_webrtc pins, its Apple TV slices (tvOS 17)
       - name: Fetch WebRTC for tvOS
         run: bash tvos/scripts/fetch_webrtc.sh
@@ -653,7 +636,16 @@ jobs:
             echo "  ${f#"$ENGINE/out/"}: $(lipo -archs "$f" 2>/dev/null || echo '?')"
           done
       - name: Resolve Swift packages (MPVKit)
-        run: xcodebuild -resolvePackageDependencies -workspace tvos/Runner.xcworkspace -scheme Runner
+        # (three tries: Swift's package cache on GitHub's Macs sometimes loses its copy mid-fetch,
+        # "cannot change to .../repositories/mpv-build-...", run 46184077325)
+        run: |
+          for try in 1 2 3; do
+            xcodebuild -resolvePackageDependencies -workspace tvos/Runner.xcworkspace -scheme Runner && exit 0
+            echo "::warning::resolving the Swift packages failed (try $try); starting again with an empty package cache"
+            rm -rf "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/org.swift.swiftpm" tvos/Runner.xcworkspace/xcshareddata/swiftpm/configuration
+            sleep 10
+          done
+          exit 1
       # Xcode says a great deal; the whole of it is kept as a file of the run, and what matters
       # (the Dart build's own lines, errors, warnings of our Swift) is shown here.
       - name: Build for Apple TV
@@ -686,6 +678,8 @@ jobs:
           [ "$(stat -f%z "$APP/Runner")" -gt 30000000 ] && echo "torrent engine linked in" || { echo "::error::the app's program is too small to hold the torrent engine"; exit 1; }
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :MinimumOSVersion' -c 'Print :DTPlatformName' "$APP/Info.plist"
           otool -L "$APP/Runner" | head -n 30
+          # one Go runtime in the whole app, holding both engines
+          bash packages/vyse_usenet/tool/one_go_runtime.sh "$APP"
       - name: Package an unsigned .ipa
         run: |
           rm -rf Payload && mkdir -p Payload
@@ -701,6 +695,178 @@ jobs:
             build/tvos-build.log
           if-no-files-found: ignore
           retention-days: 2 # a private repository has 500 MB for these
+
+  # Apple TV start test: does the app start? The same app built for the Apple TV simulator,
+  # installed in a simulated Apple TV, started with no one at the remote, and watched for a
+  # minute and a half. The job fails if the app is gone by then, and shows what it printed, what
+  # the system logged for it and any crash report (also kept as the run's artifact, with
+  # pictures of the screen). Asked for with [tvos] (beside the device build, which it does not
+  # hold up) or alone with [tvos-start].
+  #
+  # On Apple silicon: the tvOS engine's simulator build is for Apple silicon only. There the
+  # app's Dart runs on the engine's debug simulator build (the simulator has no release one), so
+  # this proves the native start (the engines' Go runtime, every plugin, the player's libraries)
+  # and the Dart start, not the device's compiled Dart, which the device build checks as before.
+  tvos-start:
+    name: Apple TV start test (simulator)
+    needs: plan
+    if: ${{ needs.plan.outputs.tvos_start == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/vyse_usenet/engine/go.mod
+          cache-dependency-path: packages/vyse_usenet/engine/go.sum
+      - name: Write the server settings
+        shell: bash
+        env:
+          SERVER_CONFIG: ${{ secrets.SERVER_CONFIG }}
+        run: |
+          if [ -z "$SERVER_CONFIG" ]; then
+            echo "::error::No SERVER_CONFIG secret: this build would have no accounts."
+            exit 1
+          fi
+          printf '%s' "$SERVER_CONFIG" | base64 -d > lib/data/server_config.dart
+          grep -q updateListAddresses lib/data/server_config.dart
+      - run: flutter pub get
+      # (the committed engine library is for the device: the simulator's is built here, from the
+      # same source, as one Go program with both engines)
+      - name: Build the engines for the simulator
+        run: |
+          python3 packages/vyse_usenet/tool/build_engine.py tvos-sim-arm64 build/engine-sim
+          rm -rf tvos/Frameworks && mkdir -p tvos/Frameworks
+          unzip -q build/engine-sim/VyseUsenet-tvos-simulator.xcframework.zip -d tvos/Frameworks
+          plutil -p tvos/Frameworks/VyseUsenet-tvos.xcframework/Info.plist | grep -E 'LibraryIdentifier|SupportedPlatform'
+      - name: Fetch WebRTC for tvOS
+        run: bash tvos/scripts/fetch_webrtc.sh
+      - name: Fetch the Flutter engine for tvOS
+        run: |
+          bash tvos/scripts/fetch_engine.sh
+          ls "$(sed -n 's/^FLUTTER_LOCAL_ENGINE=//p' tvos/Flutter/Generated.xcconfig)/out"
+      - name: Resolve Swift packages (MPVKit)
+        # (three tries: Swift's package cache on GitHub's Macs sometimes loses its copy mid-fetch,
+        # "cannot change to .../repositories/mpv-build-...", run 46184077325)
+        run: |
+          for try in 1 2 3; do
+            xcodebuild -resolvePackageDependencies -workspace tvos/Runner.xcworkspace -scheme Runner && exit 0
+            echo "::warning::resolving the Swift packages failed (try $try); starting again with an empty package cache"
+            rm -rf "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/org.swift.swiftpm" tvos/Runner.xcworkspace/xcshareddata/swiftpm/configuration
+            sleep 10
+          done
+          exit 1
+      - name: Build for the Apple TV simulator
+        run: |
+          mkdir -p build/tvos-start
+          set +e
+          xcodebuild -workspace tvos/Runner.xcworkspace -scheme Runner -configuration Debug \
+            -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/tvos-sim-derived \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+            build > build/tvos-start/build.log 2>&1
+          status=$?
+          set -e
+          grep -E '└─|error:|ERROR|warning: .*(tvos/|MpvPlayer/|torrserver)' build/tvos-start/build.log | head -n 300 || true
+          if [ "$status" != 0 ]; then
+            echo "::error::xcodebuild failed ($status); the last of its output:"
+            tail -n 150 build/tvos-start/build.log
+            exit "$status"
+          fi
+          APP=build/tvos-sim-derived/Build/Products/Debug-appletvsimulator/Runner.app
+          ls -la "$APP" "$APP/Frameworks"
+          bash packages/vyse_usenet/tool/one_go_runtime.sh "$APP"
+      # A simulated Apple TV of the newest tvOS this Mac has (fetched if it has none)
+      - name: Start a simulated Apple TV
+        run: |
+          pick() {
+            xcrun simctl list -j runtimes | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          rts = [r for r in d["runtimes"] if r.get("platform") == "tvOS" and r.get("isAvailable")]
+          rts.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
+          if not rts:
+              sys.exit(1)
+          rt = rts[-1]
+          types = [t for t in rt.get("supportedDeviceTypes", []) if "Apple TV" in t["name"]]
+          types.sort(key=lambda t: ("4K" not in t["name"], t["name"]))
+          print(rt["identifier"], types[0]["identifier"], rt["version"], types[0]["name"].replace(" ", "_"))
+          '
+          }
+          if ! picked="$(pick)"; then
+            echo "no tvOS simulator here: fetching one"
+            xcodebuild -downloadPlatform tvOS
+            picked="$(pick)"
+          fi
+          read -r RUNTIME TYPE VERSION NAME <<< "$picked"
+          echo "tvOS $VERSION, $NAME"
+          UDID="$(xcrun simctl create vyse-start "$TYPE" "$RUNTIME")"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Start VyseTV and watch it
+        run: |
+          APP=build/tvos-sim-derived/Build/Products/Debug-appletvsimulator/Runner.app
+          OUT="$PWD/build/tvos-start"
+          BUNDLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          xcrun simctl install "$UDID" "$APP"
+          started="$(date +'%Y-%m-%d %H:%M:%S')"
+          launched="$(xcrun simctl launch --stdout="$OUT/stdout.log" --stderr="$OUT/stderr.log" "$UDID" "$BUNDLE")"
+          echo "$launched"
+          PID="${launched##*: }"
+          alive=yes
+          # (a real Apple TV ends an app that takes too much memory; the simulator does not, so
+          # what it takes is shown: release builds take less than this debug one)
+          memory() { echo "  memory: $(( $(ps -o rss= -p "$PID" 2>/dev/null || echo 0) / 1024 )) MB resident"; }
+          for second in 5 10 20 30 45 60 75 90; do
+            sleep $(( second - ${last:-0} )); last=$second
+            if kill -0 "$PID" 2>/dev/null; then
+              echo "after ${second} s: VyseTV is running (pid $PID)"
+              memory
+            else
+              echo "after ${second} s: VyseTV is NOT running"
+              alive=no
+              break
+            fi
+            if [ "$second" = 20 ] || [ "$second" = 90 ]; then
+              xcrun simctl io "$UDID" screenshot "$OUT/screen-${second}s.png" >/dev/null 2>&1 || true
+            fi
+          done
+          if [ "$alive" = yes ]; then footprint "$PID" 2>/dev/null | head -n 12 || true; fi
+          echo "== what the app printed (stdout)"
+          tail -n 200 "$OUT/stdout.log" 2>/dev/null || true
+          echo "== what the app printed (stderr)"
+          tail -n 300 "$OUT/stderr.log" 2>/dev/null || true
+          echo "== what the system logged for it"
+          xcrun simctl spawn "$UDID" log show --start "$started" --style compact \
+            --predicate 'process == "Runner" OR eventMessage CONTAINS[c] "com.vyse.vyseTv"' > "$OUT/system.log" 2>&1 || true
+          grep -v -E 'BKS|RunningBoard|FrontBoard' "$OUT/system.log" | tail -n 300 || true
+          echo "== crash reports"
+          mkdir -p "$OUT/crashes"
+          find "$HOME/Library/Logs/DiagnosticReports" -newer "$APP/Info.plist" -iname 'Runner*' -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
+          for f in "$OUT"/crashes/*; do
+            [ -f "$f" ] || continue
+            echo "--- $(basename "$f")"
+            head -c 20000 "$f"
+            echo
+          done
+          if [ "$alive" = yes ]; then
+            echo "VyseTV started on the simulated Apple TV and was still running after 90 s."
+          else
+            echo "::error::VyseTV did not stay up on the simulated Apple TV (see the output above and the crash reports)."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: vysetv-tvos-start-test
+          path: build/tvos-start
+          if-no-files-found: ignore
+          retention-days: 2
 
   # The torrent engine for Apple TV: TorrServer linked into the app as TorrServerKit.xcframework
   # (packages/torrserver_flutter/tool/go-shim/build-tvos-xcframework.sh). Built on its own, by

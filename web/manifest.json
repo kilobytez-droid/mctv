@@ -1,11 +1,11 @@
 {
-    "name": "VyseTV",
-    "short_name": "VyseTV",
-    "start_url": ".",
+    "name": "mctv.cc",
+    "short_name": "mctv.cc",
+    "start_url": "https://mctv.cc/",
     "display": "standalone",
     "background_color": "#07080f",
     "theme_color": "#07080f",
-    "description": "VyseTV - movie and show discovery",
+    "description": "mctv.cc - Your home of entertainment",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
